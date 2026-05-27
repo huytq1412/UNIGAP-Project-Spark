@@ -77,6 +77,7 @@ Hệ thống tự động khởi tạo Data Warehouse trên PostgreSQL với c�
 
 *(**Cơ chế Load DB:** Spark chủ động update các bảng Dimension trước trong mỗi micro-batch (chỉ insert các danh mục mới), sau đó Join ngược lại để lấy ID Surrogate Keys và tiến hành **UPSERT** dữ liệu vào bảng Fact để chống trùng lặp dữ liệu - Idempotent).*
 
+* **[Xem chi tiết data model tại đây](https://dbdiagram.io/d/Project_Spark-6a1711c9b62396d22c83a5b3)**
 ---
 
 ## 🧩 Chi tiết các Logic Xử lý 
