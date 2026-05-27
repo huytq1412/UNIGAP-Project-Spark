@@ -1,0 +1,25 @@
+# Virtual Environment
+.venv/
+.env
+
+# PyCharm specific settings
+.idea/
+
+# VSCode specific settings
+.vscode/
+
+# Python cache
+__pycache__/
+
+# File sinh ra trong quá trình chạy Spark
+checkpoints/
+pyspark_conda_env.tar.gz
+*.zip
+
+# File rác của hệ điều hành và Editor
+.DS_Store
+*.swp
+*.swo
+
+# Other files
+99-project/
