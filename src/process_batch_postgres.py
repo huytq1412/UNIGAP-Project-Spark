@@ -11,18 +11,7 @@ def read_postgres(spark, table_name, postgres_conf):
         .option("dbtable", table_name) \
         .load()
 
-def write_postgres(df, table_name, postgres_conf):
-    # Hàm write dữ liệu từ postgres
-    df.write \
-        .format("jdbc") \
-        .options(**postgres_conf) \
-        .option("dbtable", table_name) \
-        .mode("append") \
-        .save()
-
 def process_batch_postgres(batch_df, batch_id, postgres_conf):
-    if batch_df.count() == 0: return
-
     spark = batch_df.sparkSession
 
     logging.info(f"--- Đang xử lý batch dữ liệu số: {batch_id} ---")
@@ -30,6 +19,9 @@ def process_batch_postgres(batch_df, batch_id, postgres_conf):
     # Lưu batch này vào RAM, tránh Spark tính toán lại từ đầu 2 lần.
     batch_df.persist()
 
+    if batch_df.count() == 0:
+        batch_df.unpersist()
+        return
     # ========================================================
     # ĐỌC VÀ GHI DỮ LIỆU MỚI VÀO TRONG CÁC BẢNG DIMENSION
     # ========================================================
@@ -58,34 +50,10 @@ def process_batch_postgres(batch_df, batch_id, postgres_conf):
         # Lọc lấy danh sách trình duyệt duy nhất trong batch hiện tại
         unique_df = cleaned_batch_df.select(col(dim["col_name"]).alias("name")).distinct()
 
-        try:
-            # Thử chọc xuống Database, dùng hàm đọc kết nối xuống Postgres và bê toàn bộ bảng lên.
-            existed_df = read_postgres(spark, dim["table"], postgres_conf)
+        # Chỉ check trùng lặp dựa trên cột 'name'
+        upsert_data(unique_df, dim["table"], ["name"], "name", postgres_conf)
 
-            # Lấy danh sách ở unique_df (batch hiện tại), dò xem dữ liệu nào đã xuất hiện ở danh sách existed_df (trong database) thì loại bỏ đi.
-            new_df = unique_df.join(existed_df, "name", "left_anti")
-        except:
-            # Trường hợp chưa hề tồn tại bảng dim -> insert toàn bộ
-            new_df = unique_df
-
-        new_df.persist()
-        new_count = new_df.count()
-
-        # Ghi danh sách dữ liệu thỏa mãn vào database
-        if new_count > 0:
-            write_postgres(new_df, dim["table"], postgres_conf)
-            logging.info(f"[{dim['table']}] Đã insert thành công: {new_count} bản ghi mới.")
-        else:
-            logging.info(f"[{dim['table']}] Không có bản ghi mới.")
-
-        # Đếm tổng số lượng HIỆN TẠI trong Database (sau khi ghi)
-        try:
-            total_count = read_postgres(spark, dim["table"], postgres_conf).count()
-            logging.info(f"[{dim['table']}] Tổng số trong DB: {total_count} bản ghi.")
-        except Exception as e:
-            logging.error(f"[{dim['table']}] Lỗi đếm tổng: {e}")
-
-        new_df.unpersist()
+        logging.info(f"[{dim['table']}] Đã xử lý upsert thành công cho batch {batch_id}.")
 
     # ====== Xử lý bảng dimension (dim_country) ======
     unique_country_df = cleaned_batch_df.select(
@@ -93,32 +61,10 @@ def process_batch_postgres(batch_df, batch_id, postgres_conf):
                             col("country_name").alias("name")
                         ).distinct()
 
-    try:
-        existed_country_df = read_postgres(spark, "dim_country", postgres_conf)
+    # Chỉ check trùng lặp dựa trên cột 'code'
+    upsert_data(unique_country_df, "dim_country", ["code", "name"], "code", postgres_conf)
 
-        # Chỉ check trùng lặp dựa trên cột 'code'
-        new_country_df = unique_country_df.alias("u") \
-                        .join(existed_country_df.alias("e"), col("u.code") == col("e.code"), "left_anti") \
-                        .select(col("u.code"), col("u.name"))
-    except:
-        new_country_df = unique_country_df
-
-    new_country_df.persist()
-
-    if new_country_df.count() > 0:
-        write_postgres(new_country_df, "dim_country", postgres_conf)
-        logging.info(f"[dim_country] Đã insert thành công: {new_country_df.count()} bản ghi mới.")
-    else:
-        logging.info(f"[dim_country] Không có bản ghi mới.")
-
-    # Đếm tổng số lượng HIỆN TẠI trong Database (sau khi ghi)
-    try:
-        total_country_count = read_postgres(spark, "dim_country", postgres_conf).count()
-        logging.info(f"[dim_country] Tổng số trong DB: {total_country_count} bản ghi.")
-    except Exception as e:
-        logging.error(f"[dim_country] Lỗi đếm tổng: {e}")
-
-    new_country_df.unpersist()
+    logging.info(f"[dim_country] Đã xử lý upsert thành công cho batch {batch_id}.")
 
     # ========================================================
     # ĐỌC NGƯỢC DIMENSION LÊN RAM & JOIN LẤY ID CHO BẢNG FACT
@@ -156,7 +102,13 @@ def process_batch_postgres(batch_df, batch_id, postgres_conf):
     # ========================================================
     # GHI DỮ LIỆU VÀO BẢNG FACT BẰNG CƠ CHẾ UPSERT
     # ========================================================
-    upsert_data(fact_final_df, postgres_conf)
+    fact_columns = [
+        "id", "date", "hour", "product_id", "store_id",
+        "referrer_url", "current_url", "browser_id", "os_id", "country_id", "options"
+    ]
+    upsert_data(fact_final_df, "fact_product_views", fact_columns, "id", postgres_conf)
+
+    logging.info(f"[fact_product_views] Đã xử lý upsert thành công cho batch {batch_id}.")
 
     # Dọn dẹp RAM cho batch tiếp theo chạy
     cleaned_batch_df.unpersist()

@@ -108,41 +108,48 @@ def create_data(postgres_conf):
         if conn:
             conn.close()
 
-def upsert_data(df, postgres_conf):
-    data_list = df.collect()
-    if not data_list: return
+def upsert_data(df, table_name, columns, check_key, postgres_conf):
+    """
+        df: DataFrame cần ghi
+        table_name: Tên bảng dưới DB
+        columns: List các cột cần lấy từ DF để ghi xuống
+        check_key: Cột làm khóa chính để báo lỗi trùng lặp
+        postgres_conf: thông tin kết nối postgres
+    """
+    def write_partition(rows):
+        # Lấy dữ liệu động dựa trên danh sách 'columns' truyền vào
+        # Dùng row[col] để lấy chính xác giá trị của cột đó trong object Row
+        values = [tuple(row[col] for col in columns) for row in rows]
 
-    # Chuẩn bị dữ liệu từ Spark DataFrame thành list của Python
-    values = []
-    for row in data_list:
-        values.append((
-            row.id, row.date, row.hour, row.product_id, row.store_id,
-            row.referrer_url, row.current_url, row.browser_id, row.os_id, row.country_id, row.options
-        ))
+        if not values:
+            return
 
-    # Mở kết nối trực tiếp xuống Postgres
-    conn = get_db_connection(postgres_conf)
+        # Mở kết nối trực tiếp xuống Postgres
+        conn = get_db_connection(postgres_conf)
 
-    if conn is None:
-        return
+        if conn is None:
+            return
 
-    try:
-        with conn.cursor() as cur:
-            # Trong quá trình upsert, nếu gặp event có trùng id -> không xử lý thêm
-            insert_query = """
-                INSERT INTO fact_product_views 
-                (id, date, hour, product_id, store_id, referrer_url, current_url, browser_id, os_id, country_id, options) 
-                VALUES %s 
-                ON CONFLICT (id) DO NOTHING;
-            """
+        try:
+            with conn.cursor() as cur:
+                cols_str = ", ".join(columns)
 
-            extras.execute_values(cur, insert_query, values)
-            conn.commit()
-            logging.info(f"[fact_product_views] Đã xử lý upsert thành công với: {len(values)} bản ghi.")
+                # Trong quá trình upsert, nếu gặp event có trùng id -> không xử lý thêm
+                insert_query = f"""
+                                    INSERT INTO {table_name} ({cols_str}) 
+                                    VALUES %s 
+                                    ON CONFLICT ({check_key}) DO NOTHING;
+                                """
+                extras.execute_values(cur, insert_query, values)
+                conn.commit()
+                logging.info(f"[{table_name}] Đã xử lý upsert thành công với: {len(values)} bản ghi.")
+        except (psycopg2.DatabaseError, Exception) as e:
+            logging.error(f"Có lỗi xảy ra, đang Rollback: {e}")
+            conn.rollback()
+            raise e
+        finally:
+            conn.close()
+            logging.info("Đã đóng kết nối.")
 
-    except (psycopg2.DatabaseError,Exception) as e:
-        logging.error(f"Có lỗi xảy ra, đang Rollback: {e}")
-        conn.rollback()
-    finally:
-        conn.close()
-        logging.info("Đã đóng kết nối.")
+    # Dùng foreachPartition để mỗi worker tự mở connection và insert phần dữ liệu của mình
+    df.foreachPartition(write_partition)

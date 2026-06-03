@@ -45,6 +45,9 @@ if __name__ == '__main__':
         .config(conf=spark_conf) \
         .getOrCreate()
 
+    # Ép Spark chỉ chia 4 partitions khi shuffle
+    spark.conf.set("spark.sql.shuffle.partitions", "4")
+
     # Thêm dòng này để ép Spark CHỈ in ra lỗi nghiêm trọng (ERROR), bỏ qua WARN và INFO
     spark.sparkContext.setLogLevel("ERROR")
 
